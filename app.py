@@ -1,6 +1,5 @@
 import streamlit as st
 import yfinance as yf
-import pandas_ta as ta
 import pandas as pd
 import warnings
 warnings.filterwarnings("ignore")
@@ -11,99 +10,105 @@ st.title("Yatırım Anayasası - Global Tarayıcı")
 st.markdown("S&P 500 ve Nasdaq 100 endekslerindeki tüm hisseler acımasızca taranıyor.")
 st.divider()
 
-# 1. ADIM: Endeks Hisselerini Canlı Olarak Wikipedia'dan Çeken Fonksiyon (Hafıza Korumalı)
-@st.cache_data(ttl=3600) # Listeyi saatte bir günceller, her saniye internete gidip vakit kaybetmez
+# --- SAF MATEMATİKSEL İNDİKATÖR FONKSİYONLARI ---
+def hesapla_ema(veri, periyot):
+    return veri.ewm(span=periyot, adjust=False).mean()
+
+def hesapla_rsi(veri, periyot=14):
+    fark = veri.diff()
+    yukari = fark.clip(lower=0)
+    asagi = -1 * fark.clip(upper=0)
+    ema_yukari = yukari.ewm(com=periyot-1, adjust=False).mean()
+    ema_asagi = asagi.ewm(com=periyot-1, adjust=False).mean()
+    rs = ema_yukari / ema_asagi
+    return 100 - (100 / (1 + rs))
+
+def hesapla_stokastik(yuksek, dusuk, kapanis, periyot=14):
+    en_dusuk = dusuk.rolling(window=periyot).min()
+    en_yuksek = yuksek.rolling(window=periyot).max()
+    return 100 * ((kapanis - en_dusuk) / (en_yuksek - en_dusuk))
+
+# 1. ADIM: Endeks Hisselerini Wikipedia'dan Çek
+@st.cache_data(ttl=3600)
 def endeks_hisselerini_getir():
     try:
-        # S&P 500 Listesi
         sp500_url = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
-        sp500_table = pd.read_html(sp500_url)[0]
+        sp500_table = pd.read_html(sp500_url, flavor='bs4')[0]
         sp500_tickers = sp500_table['Symbol'].tolist()
         
-        # Nasdaq 100 Listesi
         nasdaq_url = "https://en.wikipedia.org/wiki/Nasdaq-100"
-        nasdaq_table = pd.read_html(nasdaq_url)[4] # Genellikle 4. tablo bileşenleri içerir
+        nasdaq_table = pd.read_html(nasdaq_url, flavor='bs4')[4]
         nasdaq_tickers = nasdaq_table['Ticker'].tolist()
         
-        # İki listeyi birleştir ve mükerrer olanları (aynı hisseleri) temizle
         tum_hisseler = list(set(sp500_tickers + nasdaq_tickers))
-        
-        # Yfinance için hatalı karakterleri temizle (Örn: BRK.B -> BRK-B)
         temiz_hisseler = [t.replace('.', '-') for t in tum_hisseler if isinstance(t, str)]
-        
         return sorted(temiz_hisseler)
-    except Exception as e:
-        # Wikipedia'da sorun olursa yedek bir acil durum listesi dön
+    except:
         return ["AAPL", "MSFT", "AMZN", "NVDA", "GOOGL", "META", "TSLA", "SOFI", "PLTR", "RIVN"]
 
-# Hisseleri arka planda hazırla
 hisse_havuzu = endeks_hisselerini_getir()
-st.info(f"Aktif Tarama Havuzu: S&P 500 + Nasdaq 100 ({len(hisse_havuzu)} Benzersiz Hisse Bulundu)")
+st.info(f"Aktif Tarama Havuzu: S&P 500 + Nasdaq 100 ({len(hisse_havuzu)} Hisse)")
 
 # 2. ADIM: Tarama Mekanizması
 if st.button("600 Hisseyi Birden Tara"):
     uygun_hisseler = []
     
-    # Telefon ekranında ilerleme çubuğu gösterelim ki işlem takip edilebilsin
     ilerleme_barı = st.progress(0)
     durum_yazisi = st.empty()
-    
     toplam_hisse = len(hisse_havuzu)
     
     for index, ticker in enumerate(hisse_havuzu):
-        # İlerleme çubuğunu güncelle
         yuzde = int((index + 1) / toplam_hisse * 100)
         ilerleme_barı.progress(yuzde)
         durum_yazisi.text(f"Taranıyor: {ticker} ({index+1}/{toplam_hisse})")
         
         try:
-            # Hız kazanmak için sadece son 1 aylık veri yeterli (9 ve 21 EMA için uygundur)
             df = yf.download(ticker, period="1mo", progress=False, show_errors=False)
             if df.empty or len(df) < 22: continue
             
-            # Teknik Analiz Hesaplamaları
-            df.ta.rsi(length=14, append=True)
-            df.ta.stoch(append=True)
-            df.ta.ema(length=9, append=True)
-            df.ta.ema(length=21, append=True)
+            # Formülleri Uygula (Dış kütüphane yok)
+            close = df['Close'].squeeze()
+            high = df['High'].squeeze()
+            low = df['Low'].squeeze()
             
-            # Sütun isimlerini yakala
-            rsi_col = [col for col in df.columns if 'RSI' in col][0]
-            stoch_col = [col for col in df.columns if 'STOCHk' in col][0]
-            ema9_col = [col for col in df.columns if 'EMA_9' in col][0]
-            ema21_col = [col for col in df.columns if 'EMA_21' in col][0]
+            rsi = hesapla_rsi(close)
+            stoch = hesapla_stokastik(high, low, close)
+            ema9 = hesapla_ema(close, 9)
+            ema21 = hesapla_ema(close, 21)
             
-            son = df.iloc[-1]
-            onceki = df.iloc[-2]
+            son_kapanis = float(close.iloc[-1])
+            son_rsi = float(rsi.iloc[-1])
+            son_stoch = float(stoch.iloc[-1])
             
-            # --- YATIRIM ANAYASASI KATI FILTRELERI ---
-            kural_5 = float(son['Close']) <= 50 # Fiyat 50$ altı mı?
-            kural_6 = float(son[rsi_col]) <= 40  # RSI dipte mi?
-            kural_7 = float(son[stoch_col]) <= 20 # Stokastik aşırı satışta mı?
+            son_ema9 = float(ema9.iloc[-1])
+            son_ema21 = float(ema21.iloc[-1])
+            onceki_ema9 = float(ema9.iloc[-2])
+            onceki_ema21 = float(ema21.iloc[-2])
             
-            # 9 EMA'nın 21 EMA'yı tam bugün yukarı kestiği an (Trend Dönüşü)
-            kural_9_kesisim = float(onceki[ema9_col]) <= float(onceki[ema21_col]) and float(son[ema9_col]) > float(son[ema21_col])
+            # --- YATIRIM ANAYASASI ---
+            kural_5 = son_kapanis <= 50
+            kural_6 = son_rsi <= 40
+            kural_7 = son_stoch <= 20
+            kural_9_kesisim = (onceki_ema9 <= onceki_ema21) and (son_ema9 > son_ema21)
             
             if kural_5 and kural_6 and kural_7 and kural_9_kesisim:
-                fiyat = float(son['Close'])
                 uygun_hisseler.append({
                     "Sembol": ticker,
-                    "Anlık Fiyat": f"${round(fiyat, 2)}",
-                    "Limit Giriş (Emir)": f"${round(fiyat, 2)}",
-                    "Kâr Al (TP %25)": f"${round(fiyat * 1.25, 2)}",
-                    "Zarar Kes (SL %5)": f"${round(fiyat * 0.95, 2)}",
-                    "RSI / Stoch": f"{round(float(son[rsi_col]),1)} / {round(float(son[stoch_col]),1)}"
+                    "Fiyat": f"${round(son_kapanis, 2)}",
+                    "Kâr Al (%25)": f"${round(son_kapanis * 1.25, 2)}",
+                    "Zarar Kes (%5)": f"${round(son_kapanis * 0.95, 2)}",
+                    "RSI": round(son_rsi, 1),
+                    "Stoch": round(son_stoch, 1)
                 })
         except:
             continue
             
-    # Tarama bitti, arayüzü temizle ve sonuçları bas
     durum_yazisi.empty()
     ilerleme_barı.empty()
     st.divider()
     
     if uygun_hisseler:
-        st.success(f"Anayasa Filtresinden Geçebilen {len(uygun_hisseler)} Aslan Tespit Edildi!")
+        st.success(f"Filtreden Geçen {len(uygun_hisseler)} Hisse Bulundu!")
         st.dataframe(pd.DataFrame(uygun_hisseler), use_container_width=True)
     else:
-        st.warning("600 hisse tarandı. Anayasa kurallarına uyan TEK BİR hisse bile yok. Disiplini bozma, nakitte beklemeye devam et.")
+        st.warning("600 hisse tarandı. Kurallara uyan hisse yok. Nakitte kalın.")
