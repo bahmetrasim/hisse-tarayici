@@ -1,6 +1,7 @@
 streamlit
 yfinance
-pandas-ta
 pandas<2.2.0
 numpy<2.0.0
-lxml
+pandas-ta
+html5lib
+beautifulsoup4
